@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}員工可出班日期填報｜外燴排班系統{% endblock %}
+
+{% block content %}
+<div class="max-w-md mx-auto bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+  <!-- 手機端頂部標題 -->
+  <div class="bg-gradient-to-r from-amber-600 to-orange-600 text-white p-5">
+    <div class="text-xs uppercase tracking-wider text-amber-100 font-semibold">Mobile Staff Portal</div>
+    <h1 class="text-xl font-bold mt-0.5">📱 兼職人員可出班填報</h1>
+    <p class="text-xs text-amber-100 mt-1">
+      請選擇您的姓名並點選未來 3 週可配合出班的日期，排班完成後將直接透過 LINE 推播專屬班表卡片。
+    </p>
+  </div>
+
+  <div class="p-5 space-y-5">
+    <!-- 1. 選擇員工身分 -->
+    <div>
+      <label class="block text-sm font-semibold text-slate-700 mb-1.5">1. 選擇您的姓名</label>
+      <select id="employeeSelect"
+              onchange="onEmployeeChange(this.value)"
+              class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500">
+        {% for emp in employees %}
+        <option value="{{ emp.id }}" {% if emp.id == selected_emp_id %}selected{% endif %}>
+          {{ emp.name }}
+          （技能：{% if emp.can_grill %}🔥主烤 {% endif %}{% if emp.can_plate %}🍽️擺盤 {% endif %}{% if emp.can_drive %}🚐開車{% endif %}）
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <!-- 2. 勾選可出班日期 -->
+    <div>
+      <div class="flex items-center justify-between mb-2">
+        <label class="text-sm font-semibold text-slate-700">
+          2. 點選可出班日期 ({{ window_start }} ~ {{ window_end }})
+        </label>
+        <div class="flex gap-2 text-xs">
+          <button type="button" onclick="selectWeekendDays()" class="text-amber-600 hover:underline font-medium">全選週末</button>
+          <span class="text-slate-300">|</span>
+          <button type="button" onclick="clearAllDays()" class="text-slate-500 hover:underline">全部取消</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2.5" id="dateGrid">
+        {% for d in upcoming_days %}
+        {% set is_checked = d.date in existing_dates %}
+        <label class="date-card cursor-pointer select-none rounded-xl border p-2.5 flex flex-col items-center justify-center transition
+                      {% if is_checked %}bg-amber-50 border-amber-500 ring-2 ring-amber-500/30{% elif d.is_weekend %}bg-orange-50/40 border-slate-200{% else %}bg-white border-slate-200{% endif %}"
+               data-date="{{ d.date }}"
+               data-weekend="{{ '1' if d.is_weekend else '0' }}">
+          <input type="checkbox"
+                 name="available_dates"
+                 value="{{ d.date }}"
+                 class="sr-only"
+                 onchange="toggleCardStyle(this)"
+                 {% if is_checked %}checked{% endif %} />
+          <span class="text-xs font-medium {% if d.is_weekend %}text-orange-600{% else %}text-slate-500{% endif %}">
+            {{ d.weekday }}
+          </span>
+          <span class="text-base font-bold text-slate-800 my-0.5">{{ d.display }}</span>
+          <span class="status-pill text-[11px] px-2 py-0.5 rounded-full font-semibold
+                       {% if is_checked %}bg-amber-600 text-white{% else %}bg-slate-100 text-slate-400{% endif %}">
+            {% if is_checked %}✓ 可出班{% else %}未勾選{% endif %}
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- 3. 時段或特殊配合備註 -->
+    <div>
+      <label class="block text-sm font-semibold text-slate-700 mb-1.5">
+        3. 出班備註（選填，將提供排班人員與 AI 配班參考）
+      </label>
+      <input type="text"
+             id="availabilityNote"
+             value="{{ existing_note }}"
+             placeholder="例如：僅 16:00 後可直達現場、可配合回工作室開貨車、可配合外縣市"
+             class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500" />
+    </div>
+
+    <!-- 4. 送出按鈕 -->
+    <button type="button"
+            id="saveBtn"
+            onclick="submitAvailabilities()"
+            class="w-full bg-amber-600 hover:bg-amber-700 active:bg-amber-800 text-white font-bold py-3 rounded-xl shadow transition flex items-center justify-center gap-2">
+      <span>💾 儲存可出班日期</span>
+    </button>
+
+    <div id="feedbackBox" class="hidden rounded-xl p-3 text-sm font-medium"></div>
+  </div>
+</div>
+
+<script>
+  const WINDOW_START = "{{ window_start }}";
+  const WINDOW_END = "{{ window_end }}";
+
+  function onEmployeeChange(empId) {
+    window.location.href = `{{ url_for('availability_page') }}?employee_id=${empId}`;
+  }
+
+  function toggleCardStyle(checkbox) {
+    const card = checkbox.closest('.date-card');
+    const pill = card.querySelector('.status-pill');
+    const isWeekend = card.dataset.weekend === '1';
+
+    if (checkbox.checked) {
+      card.className = "date-card cursor-pointer select-none rounded-xl border p-2.5 flex flex-col items-center justify-center transition bg-amber-50 border-amber-500 ring-2 ring-amber-500/30";
+      pill.className = "status-pill text-[11px] px-2 py-0.5 rounded-full font-semibold bg-amber-600 text-white";
+      pill.textContent = "✓ 可出班";
+    } else {
+      card.className = `date-card cursor-pointer select-none rounded-xl border p-2.5 flex flex-col items-center justify-center transition ${isWeekend ? 'bg-orange-50/40 border-slate-200' : 'bg-white border-slate-200'}`;
+      pill.className = "status-pill text-[11px] px-2 py-0.5 rounded-full font-semibold bg-slate-100 text-slate-400";
+      pill.textContent = "未勾選";
+    }
+  }
+
+  function selectWeekendDays() {
+    document.querySelectorAll('.date-card').forEach(card => {
+      if (card.dataset.weekend === '1') {
+        const cb = card.querySelector('input[type="checkbox"]');
+        cb.checked = true;
+        toggleCardStyle(cb);
+      }
+    });
+  }
+
+  function clearAllDays() {
+    document.querySelectorAll('.date-card input[type="checkbox"]').forEach(cb => {
+      cb.checked = false;
+      toggleCardStyle(cb);
+    });
+  }
+
+  async function submitAvailabilities() {
+    const employeeId = document.getElementById('employeeSelect').value;
+    const note = document.getElementById('availabilityNote').value;
+    const checkedDates = Array.from(document.querySelectorAll('input[name="available_dates"]:checked')).map(el => el.value);
+    const btn = document.getElementById('saveBtn');
+    const feedback = document.getElementById('feedbackBox');
+
+    btn.disabled = true;
+    btn.textContent = "⏳ 儲存中...";
+    feedback.classList.add('hidden');
+
+    try {
+      const resp = await fetch("/api/availabilities", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          employee_id: Number(employeeId),
+          dates: checkedDates,
+          note: note,
+          window_start: WINDOW_START,
+          window_end: WINDOW_END
+        })
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        feedback.className = "rounded-xl p-3 text-sm font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
+        feedback.textContent = `✅ 已成功更新！共登記 ${data.saved_count} 天可出班日。`;
+      } else {
+        throw new Error(data.error || "儲存失敗");
+      }
+    } catch (err) {
+      feedback.className = "rounded-xl p-3 text-sm font-medium bg-red-50 text-red-700 border border-red-200";
+      feedback.textContent = `❌ 錯誤：${err.message}`;
+    } finally {
+      feedback.classList.remove('hidden');
+      btn.disabled = false;
+      btn.textContent = "💾 儲存可出班日期";
+    }
+  }
+</script>
+{% endblock %}

@@ -1,0 +1,491 @@
+{% extends "base.html" %}
+{% block title %}排班管理後台 & Bedrock 智慧建單｜外燴排班系統{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- 頂部狀態與 AI Token 監控指標列 -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+      <div class="text-xs text-slate-500 font-medium">外燴訂單總數</div>
+      <div class="text-2xl font-bold text-slate-900 mt-1">{{ orders|length }} 場</div>
+      <div class="text-xs text-slate-500 mt-1">支援工作室整裝／直達現場雙軌集合</div>
+    </div>
+
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+      <div class="text-xs text-slate-500 font-medium">近期可出班填報數 (30天內)</div>
+      <div class="text-2xl font-bold text-amber-600 mt-1">{{ availabilities|length }} 人次</div>
+      <div class="text-xs text-slate-500 mt-1">
+        <a href="{{ url_for('availability_page') }}" class="text-amber-600 hover:underline font-medium">前往手機端填報頁 →</a>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+      <div class="text-xs text-slate-500 font-medium">Amazon Bedrock 模型設定</div>
+      <div class="text-sm font-bold text-indigo-700 mt-1.5 truncate" title="{{ bedrock_model_id }}">
+        {{ bedrock_model_id }}
+      </div>
+      <div class="text-xs text-slate-500 mt-1">架構：SQL 先過濾 + Converse API</div>
+    </div>
+
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+      <div class="text-xs text-slate-500 font-medium">AI Token 累計用量 (ai_usage_logs)</div>
+      <div class="text-2xl font-bold text-emerald-700 mt-1">
+        {{ ai_summary.totals.total_tokens or 0 }} <span class="text-xs font-normal text-slate-500">tokens</span>
+      </div>
+      <div class="text-xs text-slate-500 mt-1">
+        共呼叫 {{ ai_summary.totals.call_count or 0 }} 次 (In: {{ ai_summary.totals.total_input_tokens or 0 }} / Out: {{ ai_summary.totals.total_output_tokens or 0 }})
+      </div>
+    </div>
+  </div>
+
+  <!-- 主要雙欄區：左側訂單列表，右側 AI 智慧建單 -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <!-- 左側 (2/3)：外燴訂單與排班狀態列表 -->
+    <div class="lg:col-span-2 space-y-6">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="font-bold text-base text-slate-900">📋 外燴訂單與戰力檢核列表</h2>
+            <p class="text-xs text-slate-500 mt-0.5">自動檢查主烤手、擺盤手、會開車人員是否漏排，點擊「進入排班」即可指派與推播 LINE</p>
+          </div>
+        </div>
+
+        <div class="divide-y divide-slate-200">
+          {% for o in orders %}
+          <div class="p-5 hover:bg-slate-50/80 transition">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-slate-800 text-white">
+                    {{ o.order_code }}
+                  </span>
+                  <span class="text-sm font-bold text-slate-900">
+                    📅 {{ o.event_date }} ({{ o.event_time }})
+                  </span>
+                  {% if o.is_special_event %}
+                  <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-300">
+                    ⚠️ 特殊場次 (需 LINE 二階段確認)
+                  </span>
+                  {% endif %}
+                  {% if o.status == 'notified' %}
+                  <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    📲 已推播 LINE
+                  </span>
+                  {% elif o.status == 'scheduled' %}
+                  <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-blue-100 text-blue-800">
+                    ✓ 已排班待推播
+                  </span>
+                  {% else %}
+                  <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                    待排班
+                  </span>
+                  {% endif %}
+                </div>
+
+                <div class="text-base font-bold text-slate-900 mt-2">
+                  {{ o.client_name }} — 📍 {{ o.location }}
+                </div>
+                <div class="text-xs text-slate-600 mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>👥 預計人數：<strong>{{ o.guest_count }} 人</strong></span>
+                  <span>💰 預算：<strong>${{ "{:,}".format(o.total_budget or 0) }}</strong></span>
+                  <span>🏢 工作室集合：<strong>{{ o.studio_gather_time }}</strong></span>
+                  <span>📍 現場集合：<strong>{{ o.onsite_gather_time }}</strong></span>
+                </div>
+                {% if o.note %}
+                <div class="text-xs text-slate-500 mt-1.5 bg-slate-100 px-3 py-1.5 rounded-lg">
+                  📝 備註：{{ o.note }}
+                </div>
+                {% endif %}
+              </div>
+
+              <a href="{{ url_for('schedule_order_page', order_id=o.id) }}"
+                 class="shrink-0 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-sm transition">
+                🧑‍🍳 進入排班與 LINE 推播 →
+              </a>
+            </div>
+
+            <!-- 戰力統計與缺項軟性提醒列 -->
+            <div class="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-slate-700">目前指派 ({{ o.assigned_count }} 人)：</span>
+                <span class="px-2 py-0.5 rounded {% if o.grill_count > 0 %}bg-emerald-50 text-emerald-700 border border-emerald-200{% else %}bg-amber-50 text-amber-700 border border-amber-200{% endif %}">
+                  🔥 主烤 x {{ o.grill_count }}
+                </span>
+                <span class="px-2 py-0.5 rounded {% if o.plate_count > 0 %}bg-emerald-50 text-emerald-700 border border-emerald-200{% else %}bg-amber-50 text-amber-700 border border-amber-200{% endif %}">
+                  🍽️ 擺盤 x {{ o.plate_count }}
+                </span>
+                <span class="px-2 py-0.5 rounded {% if o.drive_count > 0 %}bg-emerald-50 text-emerald-700 border border-emerald-200{% else %}bg-amber-50 text-amber-700 border border-amber-200{% endif %}">
+                  🚐 開車 x {{ o.drive_count }}
+                </span>
+              </div>
+
+              {% if o.warnings %}
+              <div class="flex flex-wrap gap-1.5">
+                {% for w in o.warnings %}
+                <span class="bg-amber-50 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md font-medium">
+                  ⚠️ {{ w }}
+                </span>
+                {% endfor %}
+              </div>
+              {% else %}
+              <span class="text-emerald-700 font-semibold">✅ 三大戰力齊全</span>
+              {% endif %}
+            </div>
+          </div>
+          {% else %}
+          <div class="p-8 text-center text-slate-400 text-sm">目前尚無外燴訂單，請從右側建立訂單。</div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- 員工技能標籤與 LINE User ID 管理 -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div>
+            <h2 class="font-bold text-base text-slate-900">👥 兼職人員技能標籤與 LINE User ID 管理</h2>
+            <p class="text-xs text-slate-500 mt-0.5">設定每位人員的技能（主烤／擺盤／開車）與真實 LINE User ID（U開頭33碼，供 Push Flex Message 使用）</p>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <th class="py-2.5 px-4">姓名</th>
+                <th class="py-2.5 px-3">電話</th>
+                <th class="py-2.5 px-3">技能標籤</th>
+                <th class="py-2.5 px-3">LINE User ID (推播目標)</th>
+                <th class="py-2.5 px-3 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200">
+              {% for emp in employees %}
+              <tr>
+                <td class="py-2.5 px-4 font-bold text-slate-900">{{ emp.name }}</td>
+                <td class="py-2.5 px-3 text-slate-600">{{ emp.phone }}</td>
+                <td class="py-2.5 px-3 space-x-1">
+                  {% if emp.can_grill %}<span class="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-medium">🔥主烤</span>{% endif %}
+                  {% if emp.can_plate %}<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-medium">🍽️擺盤</span>{% endif %}
+                  {% if emp.can_drive %}<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium">🚐開車</span>{% endif %}
+                </td>
+                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                  {{ emp.line_user_id or '尚未設定 (點擊編輯填入)' }}
+                </td>
+                <td class="py-2.5 px-3 text-right">
+                  <button type="button"
+                          onclick='fillEmployeeForm({{ emp|tojson }})'
+                          class="text-amber-600 hover:underline font-semibold">
+                    編輯
+                  </button>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 新增/編輯員工小表單 -->
+        <div class="p-4 bg-slate-50 border-t border-slate-200">
+          <div class="text-xs font-bold text-slate-700 mb-2" id="empFormTitle">➕ 新增或編輯員工資料</div>
+          <input type="hidden" id="empId" value="" />
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mb-2.5">
+            <input type="text" id="empName" placeholder="員工姓名 (必填)" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
+            <input type="text" id="empPhone" placeholder="聯絡電話" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
+            <input type="text" id="empLineUid" placeholder="LINE User ID (例如 U1234567890abcdef...)" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono" />
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-4 text-xs font-medium text-slate-700">
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" id="empGrill" class="rounded text-amber-600" checked /> 🔥 具備主烤手技能
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" id="empPlate" class="rounded text-amber-600" /> 🍽️ 具備擺盤手技能
+              </label>
+              <label class="flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" id="empDrive" class="rounded text-amber-600" /> 🚐 具備開車技能
+              </label>
+            </div>
+            <div class="flex gap-2">
+              <button type="button" onclick="resetEmployeeForm()" class="px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-600 bg-white">清空</button>
+              <button type="button" onclick="saveEmployee()" class="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold">儲存員工</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右側 (1/3)：Bedrock 智慧建單 + 建立外燴訂單表單 + AI Token 用量明細 -->
+    <div class="space-y-6">
+      <!-- AI 智慧建單卡片 -->
+      <div class="bg-white rounded-2xl border border-indigo-200 shadow-sm overflow-hidden">
+        <div class="bg-gradient-to-r from-indigo-700 to-slate-900 text-white px-5 py-4">
+          <div class="text-[11px] uppercase tracking-wider text-indigo-200 font-semibold">Amazon Bedrock Converse API</div>
+          <h2 class="text-base font-bold mt-0.5">✨ AI 智慧建單與訂單建立</h2>
+          <p class="text-xs text-indigo-100 mt-0.5">貼上客人傳來的零散詢價訊息，由 Bedrock 自動抽取結構化欄位並記錄 Token 用量</p>
+        </div>
+
+        <div class="p-5 space-y-4">
+          <!-- 客人原始詢價文字輸入框 -->
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-xs font-bold text-slate-700">客人原始詢價訊息 (AI 切入點)</label>
+              <button type="button"
+                      onclick="fillSampleInquiry()"
+                      class="text-[11px] text-indigo-600 hover:underline font-medium">
+                帶入測試詢價範例
+              </button>
+            </div>
+            <textarea id="rawInquiryText"
+                      rows="3"
+                      placeholder="貼上客人 LINE 詢價訊息，例如：您好，我們是竹科王先生(0918-222-333)，12/15 晚上18:00-21:00 在新竹市東區光復路研發中心露台想辦 40 人烤肉外燴，預算 52,000 元，需要精緻擺盤..."
+                      class="w-full rounded-xl border border-slate-300 p-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"></textarea>
+            <button type="button"
+                    id="aiParseBtn"
+                    onclick="parseOrderWithBedrock()"
+                    class="mt-2 w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 rounded-xl shadow-sm transition flex items-center justify-center gap-1.5">
+              <span>🤖 呼叫 Bedrock Converse API 自動抽取欄位</span>
+            </button>
+            <div id="aiParseStatus" class="hidden mt-2 rounded-lg p-2.5 text-xs"></div>
+          </div>
+
+          <hr class="border-slate-200" />
+
+          <!-- 結構化建單表單 -->
+          <div class="space-y-3 text-xs">
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">客戶稱呼 *</label>
+                <input type="text" id="orderClientName" placeholder="如：王先生" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">聯絡電話</label>
+                <input type="text" id="orderClientPhone" placeholder="09xx-xxx-xxx" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">活動日期 *</label>
+                <input type="date" id="orderEventDate" value="{{ default_date }}" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">活動餐期時段</label>
+                <input type="text" id="orderEventTime" value="18:00-21:00" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">活動完整地點 *</label>
+              <input type="text" id="orderLocation" placeholder="外燴舉辦地址或場地名稱" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">預計人數</label>
+                <input type="number" id="orderGuestCount" value="30" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+              <div>
+                <label class="block font-semibold text-slate-700 mb-1">總預算 / 金額 (TWD)</label>
+                <input type="number" id="orderTotalBudget" value="36000" class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+              <div>
+                <label class="block font-semibold text-blue-800 mb-1">🏢 工作室整裝集合</label>
+                <input type="time" id="orderStudioTime" value="15:00" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white" />
+              </div>
+              <div>
+                <label class="block font-semibold text-emerald-800 mb-1">📍 直達現場集合</label>
+                <input type="time" id="orderOnsiteTime" value="16:30" class="w-full rounded-lg border border-slate-300 px-2 py-1.5 bg-white" />
+              </div>
+            </div>
+
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-orange-50 border border-orange-200 cursor-pointer">
+              <input type="checkbox" id="orderIsSpecial" class="rounded text-orange-600" />
+              <span class="font-semibold text-orange-900">
+                ⚠️ 標記為特殊場次（外縣市／提早集合，推播 LINE 時附帶二階段確認按鈕）
+              </span>
+            </label>
+
+            <div>
+              <label class="block font-semibold text-slate-700 mb-1">訂單與排班備註</label>
+              <input type="text" id="orderNote" placeholder="特殊食材、擺盤桌數或器材需求..." class="w-full rounded-lg border border-slate-300 px-2.5 py-2" />
+            </div>
+
+            <button type="button"
+                    onclick="createOrder()"
+                    class="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-2.5 rounded-xl shadow transition">
+              ➕ 建立外燴訂單並前往排班
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- AI Token 消耗紀錄面板 (ai_usage_logs) -->
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-200">
+          <h3 class="font-bold text-sm text-slate-900">📊 近期 Bedrock Token 消耗紀錄 (`ai_usage_logs`)</h3>
+        </div>
+        <div class="divide-y divide-slate-100 max-h-72 overflow-y-auto text-xs">
+          {% for log in ai_summary.recent_logs %}
+          <div class="px-4 py-2.5 flex items-center justify-between">
+            <div>
+              <span class="font-semibold text-indigo-700">{{ log.feature_type }}</span>
+              <div class="text-[11px] text-slate-400">{{ log.created_at }}｜{{ log.latency_ms }}ms</div>
+            </div>
+            <div class="text-right font-mono">
+              <div class="font-bold text-slate-800">{{ log.total_tokens }} tok</div>
+              <div class="text-[11px] text-slate-500">In:{{ log.input_tokens }} / Out:{{ log.output_tokens }}</div>
+            </div>
+          </div>
+          {% else %}
+          <div class="p-4 text-center text-slate-400">尚無 AI 呼叫紀錄</div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  function fillSampleInquiry() {
+    const sampleDate = "{{ default_date }}";
+    document.getElementById('rawInquiryText').value =
+      `您好！我是竹科張小姐（電話 0928-123-456），我們部門預計在 ${sampleDate} 晚上 18:00-21:00 於新竹縣竹北市高鐵七路戶外莊園舉辦 40 人烤肉活動，總預算大約 52,000 元，因為是外縣市且希望有雙主烤與精緻長桌擺盤，請問可以安排嗎？`;
+  }
+
+  async function parseOrderWithBedrock() {
+    const rawText = document.getElementById('rawInquiryText').value.trim();
+    const btn = document.getElementById('aiParseBtn');
+    const statusBox = document.getElementById('aiParseStatus');
+
+    if (!rawText) {
+      alert("請先貼上客人原始詢價文字！");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在呼叫 Amazon Bedrock Converse API...";
+    statusBox.classList.add('hidden');
+
+    try {
+      const resp = await fetch("/api/ai/parse-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ raw_inquiry_text: rawText })
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        throw new Error(data.error || "Bedrock 解析失敗");
+      }
+
+      const f = data.fields || {};
+      if (f.client_name) document.getElementById('orderClientName').value = f.client_name;
+      if (f.client_phone !== undefined) document.getElementById('orderClientPhone').value = f.client_phone;
+      if (f.event_date) document.getElementById('orderEventDate').value = f.event_date;
+      if (f.event_time) document.getElementById('orderEventTime').value = f.event_time;
+      if (f.location) document.getElementById('orderLocation').value = f.location;
+      if (f.guest_count) document.getElementById('orderGuestCount').value = f.guest_count;
+      if (f.total_budget !== undefined) document.getElementById('orderTotalBudget').value = f.total_budget;
+      if (f.studio_gather_time) document.getElementById('orderStudioTime').value = f.studio_gather_time;
+      if (f.onsite_gather_time) document.getElementById('orderOnsiteTime').value = f.onsite_gather_time;
+      document.getElementById('orderIsSpecial').checked = Boolean(f.is_special_event);
+      if (f.note) document.getElementById('orderNote').value = f.note;
+
+      statusBox.className = "mt-2 rounded-lg p-2.5 text-xs bg-emerald-50 text-emerald-800 border border-emerald-200";
+      statusBox.textContent = `✅ Bedrock (${data.model_id}) 抽取完成！本次消耗 Token：Input ${data.usage.input_tokens} / Output ${data.usage.output_tokens} (共 ${data.usage.total_tokens} tokens, ${data.usage.latency_ms}ms)`;
+    } catch (err) {
+      statusBox.className = "mt-2 rounded-lg p-2.5 text-xs bg-red-50 text-red-700 border border-red-200";
+      statusBox.textContent = `❌ 呼叫失敗：${err.message}`;
+    } finally {
+      statusBox.classList.remove('hidden');
+      btn.disabled = false;
+      btn.textContent = "🤖 呼叫 Bedrock Converse API 自動抽取欄位";
+    }
+  }
+
+  async function createOrder() {
+    const payload = {
+      client_name: document.getElementById('orderClientName').value.trim(),
+      client_phone: document.getElementById('orderClientPhone').value.trim(),
+      event_date: document.getElementById('orderEventDate').value,
+      event_time: document.getElementById('orderEventTime').value.trim(),
+      location: document.getElementById('orderLocation').value.trim(),
+      guest_count: Number(document.getElementById('orderGuestCount').value || 20),
+      total_budget: Number(document.getElementById('orderTotalBudget').value || 0),
+      studio_gather_time: document.getElementById('orderStudioTime').value,
+      onsite_gather_time: document.getElementById('orderOnsiteTime').value,
+      is_special_event: document.getElementById('orderIsSpecial').checked,
+      note: document.getElementById('orderNote').value.trim(),
+      raw_inquiry_text: document.getElementById('rawInquiryText').value.trim()
+    };
+
+    if (!payload.event_date || !payload.location) {
+      alert("請填寫活動日期與活動地點！");
+      return;
+    }
+
+    const resp = await fetch("/api/orders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      window.location.href = `/orders/${data.order_id}/schedule`;
+    } else {
+      alert(data.error || "建立訂單失敗");
+    }
+  }
+
+  function fillEmployeeForm(emp) {
+    document.getElementById('empFormTitle').textContent = `✏️ 編輯員工 #${emp.id}：${emp.name}`;
+    document.getElementById('empId').value = emp.id;
+    document.getElementById('empName').value = emp.name;
+    document.getElementById('empPhone').value = emp.phone || '';
+    document.getElementById('empLineUid').value = emp.line_user_id || '';
+    document.getElementById('empGrill').checked = Boolean(emp.can_grill);
+    document.getElementById('empPlate').checked = Boolean(emp.can_plate);
+    document.getElementById('empDrive').checked = Boolean(emp.can_drive);
+  }
+
+  function resetEmployeeForm() {
+    document.getElementById('empFormTitle').textContent = "➕ 新增或編輯員工資料";
+    document.getElementById('empId').value = "";
+    document.getElementById('empName').value = "";
+    document.getElementById('empPhone').value = "";
+    document.getElementById('empLineUid').value = "";
+    document.getElementById('empGrill').checked = true;
+    document.getElementById('empPlate').checked = false;
+    document.getElementById('empDrive').checked = false;
+  }
+
+  async function saveEmployee() {
+    const payload = {
+      id: document.getElementById('empId').value || null,
+      name: document.getElementById('empName').value.trim(),
+      phone: document.getElementById('empPhone').value.trim(),
+      line_user_id: document.getElementById('empLineUid').value.trim(),
+      can_grill: document.getElementById('empGrill').checked,
+      can_plate: document.getElementById('empPlate').checked,
+      can_drive: document.getElementById('empDrive').checked
+    };
+    if (!payload.name) {
+      alert("請輸入員工姓名");
+      return;
+    }
+    const resp = await fetch("/api/employees", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (data.ok) {
+      window.location.reload();
+    } else {
+      alert(data.error || "儲存失敗");
+    }
+  }
+</script>
+{% endblock %}

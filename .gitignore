@@ -1,0 +1,21 @@
+# 環境變數與機密金鑰 (切勿提交至 Git)
+.env
+.env.*
+!.env.example
+
+# Python 快取與虛擬環境
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# 資料庫本機掛載資料夾
+mysql_data/
+
+# IDE 與作業系統檔案
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,564 @@
+{% extends "base.html" %}
+{% block title %}排班指派與 LINE 推播 ({{ order.order_code }})｜外燴排班系統{% endblock %}
+
+{% block content %}
+<div class="space-y-6">
+  <!-- 返回與訂單標題區 -->
+  <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <a href="{{ url_for('dashboard_page') }}" class="text-xs text-slate-500 hover:text-slate-800 font-medium">
+            ← 返回訂單總覽
+          </a>
+          <span class="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-slate-900 text-white">
+            {{ order.order_code }}
+          </span>
+          <span class="text-sm font-bold text-amber-700">
+            📅 {{ order.event_date }} ({{ order.event_time }})
+          </span>
+        </div>
+        <h1 class="text-xl font-bold text-slate-900 mt-1.5">
+          {{ order.client_name }} — 📍 {{ order.location }}
+        </h1>
+        <p class="text-xs text-slate-600 mt-1">
+          👥 預計人數：<strong>{{ order.guest_count }} 人</strong> ｜ 💰 預算：<strong>${{ "{:,}".format(order.total_budget or 0) }}</strong>
+          {% if order.client_phone %} ｜ 📞 客戶電話：{{ order.client_phone }}{% endif %}
+        </p>
+      </div>
+
+      <!-- AI 智慧配班與 LINE 推播行動按鈕 -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        <button type="button"
+                id="aiRecommendBtn"
+                onclick="runAiScheduleRecommend()"
+                class="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-sm transition flex items-center gap-1.5">
+          <span>🤖 AI 智慧配班推薦 (SQL 過濾 + Bedrock)</span>
+        </button>
+
+        <button type="button"
+                onclick="previewFlexCards()"
+                class="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-300 transition">
+          👁️ 預覽 Flex 卡片
+        </button>
+
+        <button type="button"
+                id="linePushBtn"
+                onclick="pushLineNotifications()"
+                class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-sm transition flex items-center gap-1.5">
+          <span>📲 發送 LINE Flex Message 排班通知</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 雙軌集合時間與特殊場次設定列 -->
+    <div class="mt-4 pt-4 border-t border-slate-200 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+      <div class="bg-blue-50/70 border border-blue-200 rounded-xl p-3">
+        <label class="block font-bold text-blue-900 mb-1">🏢 工作室整裝開車預設集合時間</label>
+        <input type="time" id="studioGatherTime" value="{{ order.studio_gather_time }}"
+               onchange="syncDefaultGatherTimes('studio', this.value)"
+               class="w-full rounded-lg border border-blue-300 px-2.5 py-1.5 bg-white font-semibold" />
+      </div>
+
+      <div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3">
+        <label class="block font-bold text-emerald-900 mb-1">📍 直達現場預設集合時間</label>
+        <input type="time" id="onsiteGatherTime" value="{{ order.onsite_gather_time }}"
+               onchange="syncDefaultGatherTimes('onsite', this.value)"
+               class="w-full rounded-lg border border-emerald-300 px-2.5 py-1.5 bg-white font-semibold" />
+      </div>
+
+      <div class="bg-orange-50/70 border border-orange-200 rounded-xl p-3 flex items-center">
+        <label class="flex items-start gap-2 cursor-pointer">
+          <input type="checkbox" id="isSpecialEvent" class="mt-0.5 rounded text-orange-600" {% if order.is_special_event %}checked{% endif %} />
+          <span>
+            <strong class="block text-orange-900">⚠️ 特殊場次 (外縣市/提早集合)</strong>
+            <span class="text-[11px] text-orange-800">勾選後，LINE 班表卡片將附帶「確認可出班／無法配合」二階段互動按鈕</span>
+          </span>
+        </label>
+      </div>
+
+      <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+        <label class="block font-bold text-slate-700 mb-1">📝 訂單與器材備註</label>
+        <input type="text" id="orderNote" value="{{ order.note or '' }}"
+               class="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 bg-white" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 即時戰力統計與缺項軟性提醒 Banner -->
+  <div id="warningBanner" class="rounded-2xl p-4 border shadow-sm transition">
+    <!-- 由前端 updateLiveWarnings() 即時渲染 -->
+  </div>
+
+  <!-- AI 推薦結果顯示面板 (預設隱藏) -->
+  <div id="aiResultPanel" class="hidden bg-indigo-50/90 border border-indigo-300 rounded-2xl p-5 space-y-3">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <span class="text-xs font-bold uppercase tracking-wider text-indigo-700">Amazon Bedrock 智慧配班建議</span>
+        <h3 class="text-sm font-bold text-slate-900 mt-0.5" id="aiSummaryText"></h3>
+      </div>
+      <div class="text-xs font-mono text-indigo-800 bg-white px-3 py-1 rounded-full border border-indigo-200" id="aiTokenBadge"></div>
+    </div>
+    <div id="aiConflictList" class="space-y-1 text-xs text-amber-900"></div>
+    <div id="aiReasonList" class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs"></div>
+  </div>
+
+  <!-- LINE 推播或儲存狀態提示 -->
+  <div id="actionFeedback" class="hidden rounded-2xl p-4 text-sm font-medium"></div>
+
+  <!-- 當日可出班名單與職務/集合方式指派表格 -->
+  <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+    <div class="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-bold text-base text-slate-900">
+          🧑‍🍳 當日可出班名單與職務指派（{{ order.event_date }}）
+        </h2>
+        <p class="text-xs text-slate-500 mt-0.5">
+          支援 <strong>1 人兼任多職</strong>（例如主烤兼開車），並針對每位出班人員設定「工作室整裝開車」或「直達現場」集合時間。
+        </p>
+      </div>
+      <button type="button"
+              id="saveScheduleBtn"
+              onclick="saveSchedule()"
+              class="bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold px-5 py-2.5 rounded-xl shadow transition">
+        💾 儲存排班指派
+      </button>
+    </div>
+
+    {% if candidates %}
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse text-xs">
+        <thead>
+          <tr class="bg-slate-50 border-b border-slate-200 text-slate-600">
+            <th class="py-3 px-4">指派</th>
+            <th class="py-3 px-3">可出班人員 &amp; 具備技能</th>
+            <th class="py-3 px-3">出班備註 &amp; 同日撞期檢查</th>
+            <th class="py-3 px-3">本場擔任職務 (可兼任)</th>
+            <th class="py-3 px-3">個人集合方式</th>
+            <th class="py-3 px-3">個人集合時間</th>
+            <th class="py-3 px-3">LINE 狀態</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-200" id="candidateTableBody">
+          {% for c in candidates %}
+          {% set assigned = assigned_map.get(c.employee_id) %}
+          {% set is_selected = assigned is not none %}
+          <tr class="candidate-row transition {% if is_selected %}bg-amber-50/40{% else %}hover:bg-slate-50{% endif %}"
+              data-emp-id="{{ c.employee_id }}"
+              data-emp-name="{{ c.name }}"
+              data-can-grill="{{ c.can_grill }}"
+              data-can-plate="{{ c.can_plate }}"
+              data-can-drive="{{ c.can_drive }}">
+            <!-- 1. 是否指派勾選 -->
+            <td class="py-3.5 px-4">
+              <input type="checkbox"
+                     class="emp-assign-cb w-4 h-4 rounded text-amber-600 cursor-pointer"
+                     onchange="onAssignToggle(this)"
+                     {% if is_selected %}checked{% endif %} />
+            </td>
+
+            <!-- 2. 姓名與具備技能標籤 -->
+            <td class="py-3.5 px-3">
+              <div class="font-bold text-slate-900 text-sm">{{ c.name }}</div>
+              <div class="flex flex-wrap gap-1 mt-1">
+                {% if c.can_grill %}
+                <span class="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-medium">🔥主烤</span>
+                {% endif %}
+                {% if c.can_plate %}
+                <span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-medium">🍽️擺盤</span>
+                {% endif %}
+                {% if c.can_drive %}
+                <span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-medium">🚐開車</span>
+                {% endif %}
+              </div>
+            </td>
+
+            <!-- 3. 員工可出班備註 & 同日撞期風險警示 -->
+            <td class="py-3.5 px-3 max-w-xs">
+              {% if c.availability_note %}
+              <div class="text-slate-600">💬 {{ c.availability_note }}</div>
+              {% else %}
+              <div class="text-slate-400">無特殊備註</div>
+              {% endif %}
+
+              {% if c.conflicting_orders %}
+              <div class="mt-1 inline-block bg-red-50 text-red-700 border border-red-300 px-2 py-0.5 rounded font-semibold">
+                🚨 同日撞期：{{ c.conflicting_orders }}
+              </div>
+              {% endif %}
+            </td>
+
+            <!-- 4. 本場指派職務 (支援 1 人兼任) -->
+            <td class="py-3.5 px-3">
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="flex items-center gap-1 cursor-pointer">
+                  <input type="checkbox"
+                         class="role-grill-cb rounded text-red-600"
+                         onchange="updateLiveWarnings()"
+                         {% if assigned and assigned.role_grill %}checked{% endif %} />
+                  <span class="{% if not c.can_grill %}text-slate-400 line-through{% else %}font-semibold text-slate-800{% endif %}">
+                    🔥主烤
+                  </span>
+                </label>
+
+                <label class="flex items-center gap-1 cursor-pointer">
+                  <input type="checkbox"
+                         class="role-plate-cb rounded text-purple-600"
+                         onchange="updateLiveWarnings()"
+                         {% if assigned and assigned.role_plate %}checked{% endif %} />
+                  <span class="{% if not c.can_plate %}text-slate-400 line-through{% else %}font-semibold text-slate-800{% endif %}">
+                    🍽️擺盤
+                  </span>
+                </label>
+
+                <label class="flex items-center gap-1 cursor-pointer">
+                  <input type="checkbox"
+                         class="role-drive-cb rounded text-blue-600"
+                         onchange="onDriveRoleChange(this)"
+                         {% if assigned and assigned.role_drive %}checked{% endif %} />
+                  <span class="{% if not c.can_drive %}text-slate-400 line-through{% else %}font-semibold text-slate-800{% endif %}">
+                    🚐開車
+                  </span>
+                </label>
+              </div>
+            </td>
+
+            <!-- 5. 個人集合方式 (工作室整裝 vs 直達現場) -->
+            <td class="py-3.5 px-3">
+              <select class="gather-mode-select rounded-lg border border-slate-300 px-2.5 py-1.5 font-semibold"
+                      onchange="onGatherModeChange(this)">
+                <option value="studio" {% if not assigned or assigned.gather_mode == 'studio' %}selected{% endif %}>
+                  🏢 工作室整裝開車
+                </option>
+                <option value="onsite" {% if assigned and assigned.gather_mode == 'onsite' %}selected{% endif %}>
+                  📍 直達外燴現場
+                </option>
+              </select>
+            </td>
+
+            <!-- 6. 個人集合時間 -->
+            <td class="py-3.5 px-3">
+              <input type="time"
+                     class="gather-time-input rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono font-bold"
+                     value="{{ assigned.gather_time if assigned else order.studio_gather_time }}" />
+            </td>
+
+            <!-- 7. LINE 推播與特殊場次確認狀態 -->
+            <td class="py-3.5 px-3">
+              {% if assigned %}
+                {% if assigned.confirm_status == 'confirmed' %}
+                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">✅ 已確認可出班</span>
+                {% elif assigned.confirm_status == 'declined' %}
+                <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">❌ 無法配合</span>
+                {% elif assigned.notified_at %}
+                <span class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 font-semibold">📲 已推播待回覆</span>
+                {% else %}
+                <span class="text-slate-400">尚未推播</span>
+                {% endif %}
+              {% else %}
+                <span class="text-slate-400">-</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="p-8 text-center space-y-2">
+      <div class="text-base font-bold text-slate-700">⚠️ {{ order.event_date }} 當日尚無員工填報可出班</div>
+      <p class="text-xs text-slate-500">
+        請先請兼職人員至「<a href="{{ url_for('availability_page') }}" class="text-amber-600 underline font-semibold">手機端可出班填報頁</a>」勾選 {{ order.event_date }}，即可在此進行比對與 AI 智慧配班。
+      </p>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Flex Message 卡片結構預覽區 (預設隱藏) -->
+  <div id="flexPreviewModal" class="hidden bg-slate-900 text-slate-100 rounded-2xl p-5 space-y-3">
+    <div class="flex items-center justify-between">
+      <h3 class="text-sm font-bold text-amber-400">📲 LINE Flex Message 個人化班表卡片 JSON 預覽</h3>
+      <button type="button" onclick="document.getElementById('flexPreviewModal').classList.add('hidden')" class="text-xs text-slate-400 hover:text-white">關閉 ✕</button>
+    </div>
+    <pre id="flexPreviewCode" class="text-[11px] font-mono bg-slate-950 p-4 rounded-xl overflow-x-auto max-h-96"></pre>
+  </div>
+</div>
+
+<script>
+  const ORDER_ID = {{ order.id }};
+
+  function onAssignToggle(cb) {
+    const row = cb.closest('.candidate-row');
+    if (cb.checked) {
+      row.classList.add('bg-amber-50/40');
+      const grillCb = row.querySelector('.role-grill-cb');
+      const plateCb = row.querySelector('.role-plate-cb');
+      const driveCb = row.querySelector('.role-drive-cb');
+      if (!grillCb.checked && !plateCb.checked && !driveCb.checked) {
+        if (row.dataset.canDrive === '1') driveCb.checked = true;
+        if (row.dataset.canGrill === '1') grillCb.checked = true;
+        else if (row.dataset.canPlate === '1') plateCb.checked = true;
+      }
+    } else {
+      row.classList.remove('bg-amber-50/40');
+    }
+    updateLiveWarnings();
+  }
+
+  function onDriveRoleChange(driveCb) {
+    if (driveCb.checked) {
+      const row = driveCb.closest('.candidate-row');
+      const modeSelect = row.querySelector('.gather-mode-select');
+      modeSelect.value = 'studio';
+      onGatherModeChange(modeSelect);
+    }
+    updateLiveWarnings();
+  }
+
+  function onGatherModeChange(selectEl) {
+    const row = selectEl.closest('.candidate-row');
+    const timeInput = row.querySelector('.gather-time-input');
+    const studioTime = document.getElementById('studioGatherTime').value;
+    const onsiteTime = document.getElementById('onsiteGatherTime').value;
+    timeInput.value = (selectEl.value === 'studio') ? studioTime : onsiteTime;
+    updateLiveWarnings();
+  }
+
+  function syncDefaultGatherTimes(mode, newTime) {
+    document.querySelectorAll('.candidate-row').forEach(row => {
+      const modeSelect = row.querySelector('.gather-mode-select');
+      if (modeSelect && modeSelect.value === mode) {
+        row.querySelector('.gather-time-input').value = newTime;
+      }
+    });
+  }
+
+  function collectCurrentAssignments() {
+    const list = [];
+    document.querySelectorAll('.candidate-row').forEach(row => {
+      const assignCb = row.querySelector('.emp-assign-cb');
+      if (assignCb && assignCb.checked) {
+        list.push({
+          employee_id: Number(row.dataset.empId),
+          employee_name: row.dataset.empName,
+          role_grill: row.querySelector('.role-grill-cb').checked,
+          role_plate: row.querySelector('.role-plate-cb').checked,
+          role_drive: row.querySelector('.role-drive-cb').checked,
+          gather_mode: row.querySelector('.gather-mode-select').value,
+          gather_time: row.querySelector('.gather-time-input').value
+        });
+      }
+    });
+    return list;
+  }
+
+  function updateLiveWarnings() {
+    const assignments = collectCurrentAssignments();
+    const grillCount = assignments.filter(a => a.role_grill).length;
+    const plateCount = assignments.filter(a => a.role_plate).length;
+    const driveCount = assignments.filter(a => a.role_drive).length;
+    const warnings = [];
+
+    if (assignments.length === 0) {
+      warnings.push("尚未指派任何出班人員");
+    } else {
+      if (grillCount === 0) warnings.push("缺項提醒：尚未指派「主烤手」");
+      if (plateCount === 0) warnings.push("缺項提醒：尚未指派「擺盤手」");
+      if (driveCount === 0) warnings.push("缺項提醒：尚未指派「會開車人員」");
+      if (!assignments.some(a => a.gather_mode === 'studio')) {
+        warnings.push("集合提醒：全員皆為「直達現場」，請確認誰負責從工作室載運烤爐與食材出發");
+      }
+      assignments.forEach(a => {
+        if (!a.role_grill && !a.role_plate && !a.role_drive) {
+          warnings.push(`職務提醒：${a.employee_name} 尚未勾選任何擔任職務`);
+        }
+      });
+    }
+
+    const banner = document.getElementById('warningBanner');
+    const statsHtml = `
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-bold text-slate-800">即時戰力統計 (已選 ${assignments.length} 人)：</span>
+        <span class="px-2.5 py-0.5 rounded-full font-semibold ${grillCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">🔥 主烤手 x ${grillCount}</span>
+        <span class="px-2.5 py-0.5 rounded-full font-semibold ${plateCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">🍽️ 擺盤手 x ${plateCount}</span>
+        <span class="px-2.5 py-0.5 rounded-full font-semibold ${driveCount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">🚐 開車人員 x ${driveCount}</span>
+      </div>
+    `;
+
+    if (warnings.length > 0) {
+      banner.className = "rounded-2xl p-4 border bg-amber-50 border-amber-300 shadow-sm space-y-2";
+      const warnItems = warnings.map(w => `<span class="inline-block bg-white text-amber-900 border border-amber-300 px-2.5 py-1 rounded-lg text-xs font-semibold mr-1.5 mb-1">⚠️ ${w}</span>`).join("");
+      banner.innerHTML = `${statsHtml}<div class="pt-1">${warnItems}</div>`;
+    } else {
+      banner.className = "rounded-2xl p-4 border bg-emerald-50 border-emerald-200 shadow-sm flex flex-wrap items-center justify-between gap-2";
+      banner.innerHTML = `${statsHtml}<span class="text-xs font-bold text-emerald-800">✅ 主烤、擺盤、開車與工作室出發人員皆已配置齊全！</span>`;
+    }
+  }
+
+  async function saveSchedule(silent = false) {
+    const btn = document.getElementById('saveScheduleBtn');
+    const feedback = document.getElementById('actionFeedback');
+    const payload = {
+      studio_gather_time: document.getElementById('studioGatherTime').value,
+      onsite_gather_time: document.getElementById('onsiteGatherTime').value,
+      is_special_event: document.getElementById('isSpecialEvent').checked,
+      note: document.getElementById('orderNote').value.trim(),
+      assignments: collectCurrentAssignments()
+    };
+
+    btn.disabled = true;
+    btn.textContent = "⏳ 儲存中...";
+
+    try {
+      const resp = await fetch(`/api/orders/${ORDER_ID}/schedule`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await resp.json();
+      if (!data.ok) throw new Error(data.error || "儲存排班失敗");
+
+      if (!silent) {
+        feedback.className = "rounded-2xl p-4 text-sm font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
+        feedback.textContent = `✅ 排班已儲存（共指派 ${data.assigned_count} 人）。您現在可以點擊右上角「發送 LINE Flex Message 排班通知」。`;
+        feedback.classList.remove('hidden');
+      }
+      updateLiveWarnings();
+      return true;
+    } catch (err) {
+      feedback.className = "rounded-2xl p-4 text-sm font-medium bg-red-50 text-red-700 border border-red-200";
+      feedback.textContent = `❌ 儲存失敗：${err.message}`;
+      feedback.classList.remove('hidden');
+      return false;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "💾 儲存排班指派";
+    }
+  }
+
+  async function runAiScheduleRecommend() {
+    const btn = document.getElementById('aiRecommendBtn');
+    const panel = document.getElementById('aiResultPanel');
+    const feedback = document.getElementById('actionFeedback');
+
+    btn.disabled = true;
+    btn.textContent = "⏳ SQL 過濾候選人並呼叫 Bedrock 中...";
+    feedback.classList.add('hidden');
+
+    try {
+      const resp = await fetch(`/api/orders/${ORDER_ID}/ai-recommend`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      const data = await resp.json();
+      if (!data.ok) throw new Error(data.error || "AI 配班推薦失敗");
+
+      const rec = data.recommendation || {};
+      const recommendedList = rec.recommended_assignments || [];
+      const recMap = {};
+      recommendedList.forEach(item => {
+        recMap[Number(item.employee_id)] = item;
+      });
+
+      // 自動將 Bedrock 推薦結果套用至表格
+      document.querySelectorAll('.candidate-row').forEach(row => {
+        const empId = Number(row.dataset.empId);
+        const assignCb = row.querySelector('.emp-assign-cb');
+        const item = recMap[empId];
+
+        if (item) {
+          assignCb.checked = true;
+          row.classList.add('bg-amber-50/40');
+          row.querySelector('.role-grill-cb').checked = Boolean(item.role_grill);
+          row.querySelector('.role-plate-cb').checked = Boolean(item.role_plate);
+          row.querySelector('.role-drive-cb').checked = Boolean(item.role_drive);
+          row.querySelector('.gather-mode-select').value = item.gather_mode || 'studio';
+          if (item.gather_time) {
+            row.querySelector('.gather-time-input').value = item.gather_time;
+          }
+        } else {
+          assignCb.checked = false;
+          row.classList.remove('bg-amber-50/40');
+          row.querySelector('.role-grill-cb').checked = false;
+          row.querySelector('.role-plate-cb').checked = false;
+          row.querySelector('.role-drive-cb').checked = false;
+        }
+      });
+
+      document.getElementById('aiSummaryText').textContent = rec.summary || "已根據技能條件與集合需求自動套用最佳排班組合";
+      document.getElementById('aiTokenBadge').textContent =
+        `${data.model_id}｜In:${data.usage.input_tokens} / Out:${data.usage.output_tokens} (${data.usage.total_tokens} tok, ${data.usage.latency_ms}ms)`;
+
+      const conflicts = rec.conflict_warnings || [];
+      document.getElementById('aiConflictList').innerHTML = conflicts
+        .map(c => `<div class="bg-amber-100 border border-amber-300 px-3 py-1.5 rounded-lg font-semibold">⚠️ ${c}</div>`)
+        .join("");
+
+      document.getElementById('aiReasonList').innerHTML = recommendedList
+        .map(r => `<div class="bg-white p-2.5 rounded-xl border border-indigo-200"><strong>${r.employee_name || ('員工#' + r.employee_id)}</strong>：${r.reason || ''}</div>`)
+        .join("");
+
+      panel.classList.remove('hidden');
+      updateLiveWarnings();
+    } catch (err) {
+      feedback.className = "rounded-2xl p-4 text-sm font-medium bg-red-50 text-red-700 border border-red-200";
+      feedback.textContent = `❌ AI 推薦呼叫失敗：${err.message}`;
+      feedback.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🤖 AI 智慧配班推薦 (SQL 過濾 + Bedrock)";
+    }
+  }
+
+  async function previewFlexCards() {
+    await saveSchedule(true);
+    const resp = await fetch(`/api/orders/${ORDER_ID}/preview-flex`);
+    const data = await resp.json();
+    if (data.ok) {
+      document.getElementById('flexPreviewCode').textContent = JSON.stringify(data.cards, null, 2);
+      document.getElementById('flexPreviewModal').classList.remove('hidden');
+    }
+  }
+
+  async function pushLineNotifications() {
+    const saved = await saveSchedule(true);
+    if (!saved) return;
+
+    const btn = document.getElementById('linePushBtn');
+    const feedback = document.getElementById('actionFeedback');
+    btn.disabled = true;
+    btn.textContent = "⏳ 正在推播 LINE Flex Message...";
+
+    try {
+      const resp = await fetch(`/api/orders/${ORDER_ID}/notify-line`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" }
+      });
+      const data = await resp.json();
+      if (!data.ok) throw new Error(data.error || "LINE 推播失敗");
+
+      const parts = [];
+      parts.push(`成功推播 ${data.sent_employee_ids.length} 位員工`);
+      if (data.skipped_employees && data.skipped_employees.length > 0) {
+        parts.push(`略過：${data.skipped_employees.join('、')}`);
+      }
+      if (data.errors && data.errors.length > 0) {
+        parts.push(`錯誤：${data.errors.join('；')}`);
+      }
+
+      feedback.className = "rounded-2xl p-4 text-sm font-medium bg-emerald-50 text-emerald-800 border border-emerald-200";
+      feedback.textContent = `📲 LINE Messaging API 推播結果：${parts.join(' ｜ ')}`;
+      feedback.classList.remove('hidden');
+    } catch (err) {
+      feedback.className = "rounded-2xl p-4 text-sm font-medium bg-red-50 text-red-700 border border-red-200";
+      feedback.textContent = `❌ LINE 推播失敗：${err.message}`;
+      feedback.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📲 發送 LINE Flex Message 排班通知";
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', updateLiveWarnings);
+</script>
+{% endblock %}

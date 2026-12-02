@@ -1,0 +1,20 @@
+# EC2 公網 HTTPS 反向代理設定 (Caddy v2)
+# 將下方的 your-domain.duckdns.org 替換為您指向 EC2 Public IP 的網域，
+# Caddy 會自動申請並續約 Let's Encrypt TLS 憑證，無須手動設定 Certbot。
+
+your-domain.duckdns.org {
+    encode gzip
+
+    # 安全標頭
+    header {
+        X-Frame-Options "SAMEORIGIN"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    reverse_proxy 127.0.0.1:5000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

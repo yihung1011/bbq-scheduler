@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}外燴智慧排班系統 (BBQ Scheduler){% endblock %}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+  <!-- 頂部導覽列 -->
+  <header class="bg-slate-900 text-white shadow">
+    <div class="max-w-7xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+      <a href="{{ url_for('dashboard_page') }}" class="flex items-center gap-2.5">
+        <span class="text-2xl">🍖</span>
+        <div>
+          <span class="font-bold text-lg tracking-wide">BBQ Scheduler</span>
+          <span class="hidden sm:inline-block text-xs bg-amber-500/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-full ml-1">
+            外燴排班 &amp; Bedrock AI 調度中心
+          </span>
+        </div>
+      </a>
+      <nav class="flex items-center gap-2 text-sm">
+        <a href="{{ url_for('dashboard_page') }}"
+           class="px-3 py-1.5 rounded-lg font-medium transition {% if request.path == '/' or request.path.startswith('/orders') %}bg-amber-600 text-white{% else %}text-slate-300 hover:bg-slate-800{% endif %}">
+          📋 排班管理與 AI 建單
+        </a>
+        <a href="{{ url_for('availability_page') }}"
+           class="px-3 py-1.5 rounded-lg font-medium transition {% if request.path.startswith('/availability') %}bg-amber-600 text-white{% else %}text-slate-300 hover:bg-slate-800{% endif %}">
+          📱 員工可出班填報 (手機版)
+        </a>
+        {% if session.get('admin_logged_in') %}
+        <form action="{{ url_for('logout') }}" method="POST" class="inline">
+          <button type="submit"
+                  class="px-3 py-1.5 rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition">
+            🚪 登出 ({{ session.get('admin_user') }})
+          </button>
+        </form>
+        {% elif not request.path.startswith('/login') %}
+        <a href="{{ url_for('login_page') }}"
+           class="px-3 py-1.5 rounded-lg font-medium text-slate-300 hover:bg-slate-800 transition">
+          🔐 管理員登入
+        </a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <!-- 主要內容區 -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- 頁尾架構標示 -->
+  <footer class="bg-white border-t border-slate-200 text-xs text-slate-500 py-4 mt-10">
+    <div class="max-w-7xl mx-auto px-4 flex flex-wrap justify-between gap-2">
+      <span>架構：AWS VPC (Public EC2 Caddy+Flask / 跨雙 AZ Private Amazon RDS for MySQL 8.0) + SSM Parameter Store</span>
+      <span>AI &amp; 通知：Amazon Bedrock (Converse Tool Use) + LINE Messaging API + VPC 外部 Lambda Webhook</span>
+    </div>
+  </footer>
+</body>
+</html>

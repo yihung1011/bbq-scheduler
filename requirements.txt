@@ -1,0 +1,7 @@
+Flask==3.0.3
+PyMySQL==1.1.1
+cryptography==43.0.1
+boto3==1.35.36
+requests==2.32.3
+python-dotenv==1.0.1
+gunicorn==23.0.0
